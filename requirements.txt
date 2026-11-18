@@ -1,0 +1,16 @@
+fastapi==0.163.2
+uvicorn[standard]==0.54.0
+ollama==0.6.3
+faiss-cpu==1.16.0
+numpy==2.5.5
+pymupdf==2.1
+scikit-learn==1.9.1
+
+# reranking (cross-encoder on the CPU; the GPU stays free for Ollama)
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.15.0+cpu
+sentence-transformers==6.3.0
+
+# tests
+pytest==9.2.0
+httpx==0.28.1

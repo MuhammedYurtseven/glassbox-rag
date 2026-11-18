@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+
+# Your own course materials stay on your computer (slides may be your teacher's work)
+notes/*
+!notes/.gitkeep
+
+# Speaker notes for the presenters only
+PRESENTER_NOTES.md
+
+# OS / editor
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

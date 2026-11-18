@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Glassbox RAG</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app">
+    <!-- ============================================================ sidebar -->
+    <aside class="sidebar" aria-label="Navigation">
+      <div class="brand">
+        <span class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg>
+        </span>
+        <span class="brand-text">
+          <span class="brand-name">Glassbox RAG</span>
+          <span class="brand-course" id="course">Course</span>
+        </span>
+      </div>
+
+      <nav class="nav">
+        <p class="nav-label">Workspace</p>
+        <button class="nav-item is-active" type="button" data-view="knowledge">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>
+          <span>Knowledge base</span>
+          <span class="nav-count" id="nav-count"></span>
+        </button>
+        <button class="nav-item" type="button" data-view="map">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18"/><circle cx="8" cy="14" r="1.6"/><circle cx="13" cy="9" r="1.6"/><circle cx="17" cy="15" r="1.6"/></svg>
+          <span>Embedding space</span>
+        </button>
+        <button class="nav-item" type="button" data-view="how">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5V12a3 3 0 0 0 3 3h6.5"/></svg>
+          <span>How it works</span>
+        </button>
+
+        <p class="nav-label">Documents</p>
+        <ul class="nav-docs" id="nav-docs">
+          <li class="nav-docs-empty">No documents yet</li>
+        </ul>
+
+        <p class="nav-label">Paper</p>
+        <a class="nav-item" href="https://arxiv.org/abs/2005.11401" target="_blank" rel="noopener">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></svg>
+          <span>Lewis et al., 2020</span>
+        </a>
+      </nav>
+
+      <div class="sidebar-footer">
+        <span class="status-dot" id="status-dot"></span>
+        <span class="sidebar-footer-text">
+          <span id="system-model">Connecting…</span>
+          <span class="muted" id="system-detail">local models</span>
+        </span>
+      </div>
+    </aside>
+
+    <!-- ============================================================ workspace -->
+    <main class="workspace">
+      <section class="view" id="view-knowledge" aria-labelledby="knowledge-title">
+        <h1 class="view-title" id="knowledge-title">Upload knowledge</h1>
+
+        <label class="dropzone" id="dropzone">
+          <input id="file-input" type="file" accept=".pdf,.txt,.md" multiple hidden>
+          <span class="dropzone-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg>
+          </span>
+          <span class="dropzone-title"><strong>Click to upload</strong> or drag and drop</span>
+          <span class="dropzone-hint">PDF, TXT or MD (max. 30 MB) · several files at once</span>
+        </label>
+
+        <div class="toolbar">
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <span id="crumb-course">Course</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+            <strong>Knowledge base</strong>
+          </nav>
+          <div class="toolbar-actions">
+            <button class="btn btn-ghost" type="button" id="sample-button">Use sample notes</button>
+            <button class="btn btn-primary" type="button" id="open-text-dialog">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+              Add text
+            </button>
+          </div>
+        </div>
+
+        <div class="notice" id="notice" role="status" hidden></div>
+
+        <div class="table-card">
+          <table class="files">
+            <thead>
+              <tr>
+                <th scope="col">File name</th>
+                <th scope="col">Status</th>
+                <th scope="col">Added</th>
+                <th scope="col" class="num">Chunks</th>
+                <th scope="col" class="num">Size</th>
+                <th scope="col"><span class="visually-hidden">Actions</span></th>
+              </tr>
+            </thead>
+            <tbody id="files"></tbody>
+          </table>
+          <p class="table-empty" id="files-empty">No documents yet. Upload lecture slides or notes, or use the sample notes.</p>
+        </div>
+        <div class="table-foot">
+          <span class="muted" id="library-meta"></span>
+          <button class="link-button" type="button" id="clear-button" hidden>Remove all</button>
+        </div>
+      </section>
+
+      <section class="view" id="view-map" aria-labelledby="map-title" hidden>
+        <h1 class="view-title" id="map-title">Embedding space</h1>
+        <p class="view-intro">Every dot is one chunk of your documents. After a question, the diamond marks the question and the rings mark the chunks the model read.</p>
+        <div class="card map-card">
+          <div class="map" id="map">
+            <svg id="map-svg" viewBox="0 0 640 440" role="img" aria-label="Two-dimensional map of the chunks"></svg>
+            <div class="map-tooltip" id="map-tooltip" hidden></div>
+            <p class="map-empty" id="map-empty">Add documents to see them here.</p>
+          </div>
+          <div class="legend" id="legend"></div>
+        </div>
+        <p class="footnote">The 1024-dimensional embeddings are projected to two dimensions with PCA, so distances here are approximate; retrieval itself uses all 1024 dimensions.</p>
+      </section>
+
+      <section class="view" id="view-how" aria-labelledby="how-title" hidden>
+        <h1 class="view-title" id="how-title">How it works</h1>
+        <p class="view-intro">Retrieval-Augmented Generation (Lewis et al., NeurIPS 2020): a retriever finds relevant passages, and a language model writes the answer from them.</p>
+        <ol class="steps">
+          <li class="card step">
+            <span class="step-n">1</span>
+            <h2>Chunking</h2>
+            <p>Documents are read page by page; repeated slide headers, page numbers and hyphenated line breaks are removed. The text is split into overlapping chunks of about <span data-bind="chunk_size">600</span> characters, cut at sentence boundaries.</p>
+          </li>
+          <li class="card step">
+            <span class="step-n">2</span>
+            <h2>Embedding</h2>
+            <p>Each chunk becomes a 1024-dimensional vector from the multilingual <code data-bind="embed_model">bge-m3</code> model. Texts with similar meaning get nearby vectors.</p>
+          </li>
+          <li class="card step">
+            <span class="step-n">3</span>
+            <h2>Retrieval</h2>
+            <p>The question is embedded the same way, and FAISS returns the <span data-bind="top_k">5</span> chunks with the highest cosine similarity.</p>
+          </li>
+          <li class="card step">
+            <span class="step-n">4</span>
+            <h2>Generation</h2>
+            <p>The retrieved chunks and the question go to <code data-bind="chat_model">the language model</code>, which answers from them and cites the chunks it used.</p>
+          </li>
+        </ol>
+
+        <div class="table-card">
+          <table class="compare">
+            <thead><tr><th scope="col"></th><th scope="col">The paper (2020)</th><th scope="col">This demo</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Knowledge source</th><td>Wikipedia, 21 million passages</td><td>The documents you upload</td></tr>
+              <tr><th scope="row">Retriever</th><td>DPR, two BERT encoders</td><td>bge-m3 + FAISS</td></tr>
+              <tr><th scope="row">Generator</th><td>BART-large</td><td><span data-bind="chat_model">–</span></td></tr>
+              <tr><th scope="row">Training</th><td>Retriever and generator trained jointly, end to end</td><td>None; pretrained models joined through the prompt</td></tr>
+              <tr><th scope="row">Updating knowledge</th><td>Swap the index (Wikipedia 2016 → 2018)</td><td>Add or remove a document, live</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <!-- ============================================================ chat -->
+    <aside class="chat" aria-label="AI assistant">
+      <header class="chat-head">
+        <span class="avatar avatar-bot" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg>
+        </span>
+        <span class="chat-head-text">
+          <span class="chat-title">AI Assistant</span>
+          <span class="chat-sub"><span class="status-dot" id="rag-dot"></span><span id="rag-state">Waiting for documents</span></span>
+        </span>
+        <label class="switch" title="Also show what the model answers without your documents">
+          <input type="checkbox" id="compare" checked>
+          <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
+          <span>Compare</span>
+        </label>
+        <button class="icon-button" type="button" id="new-chat" aria-label="New conversation" title="New conversation">
+          <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+      </header>
+
+      <div class="chat-log" id="chat-log" aria-live="polite"></div>
+
+      <form class="composer" id="ask-form" autocomplete="off">
+        <input id="question" type="text" maxlength="1000" placeholder="Upload documents to start asking…" aria-label="Question" disabled>
+        <button class="send-button" type="submit" id="ask-button" aria-label="Send" disabled>
+          <svg class="icon-send" viewBox="0 0 24 24"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4z"/></svg>
+          <svg class="icon-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>
+        </button>
+      </form>
+      <p class="composer-note">Answers come only from your documents. Verify important information.</p>
+    </aside>
+  </div>
+
+  <dialog class="dialog" id="text-dialog" aria-labelledby="text-dialog-title">
+    <form method="dialog" class="dialog-body" id="text-form">
+      <h2 id="text-dialog-title">Add text to the knowledge base</h2>
+      <p class="muted">Paste notes or an announcement. Adding a document while the demo runs is the paper's <em>index hot-swap</em>: the model is not retrained, only the index changes.</p>
+      <label class="field">
+        <span>Document name</span>
+        <input id="doc-name" type="text" value="announcement.txt" maxlength="120">
+      </label>
+      <label class="field">
+        <span>Text</span>
+        <textarea id="doc-text" rows="7">Generative AI - Final Exam Announcement
+
+The final exam will take place on Thursday, 14 January 2027, at 10:00 in room B-201. The exam lasts 90 minutes and is closed book. It covers all lectures of the course.</textarea>
+      </label>
+      <div class="dialog-actions">
+        <button class="btn btn-ghost" type="button" id="cancel-text">Cancel</button>
+        <button class="btn btn-primary" type="submit" id="add-text-button">Add to knowledge base</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="dialog dialog-small" id="access-dialog" aria-labelledby="access-title">
+    <form class="dialog-body" id="access-form">
+      <span class="avatar avatar-bot" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg>
+      </span>
+      <h2 id="access-title">Enter the access code</h2>
+      <p class="muted">This demo runs on the presenter's computer. Ask them for the code shown next to the link.</p>
+      <label class="field">
+        <span>Access code</span>
+        <input id="access-code" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64" required>
+      </label>
+      <p class="field-error" id="access-error" hidden></p>
+      <div class="dialog-actions">
+        <button class="btn btn-primary" type="submit" id="access-button">Continue</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="app.js" defer></script>
+</body>
+</html>

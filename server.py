@@ -1,0 +1,253 @@
+"""HTTP API + static web UI for the RAG demo."""
+
+import hashlib
+import hmac
+import json
+import logging
+import os
+import tempfile
+import threading
+import time
+import webbrowser
+from collections.abc import Iterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from urllib.parse import unquote
+
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
+from pydantic import BaseModel, Field
+
+from rag.config import PROJECT_ROOT, Settings
+from rag.documents import SUPPORTED_SUFFIXES
+from rag.ollama_backend import OllamaChat, OllamaEmbedder, make_client
+from rag.rerank import CrossEncoderReranker
+from rag.retrieval import Retriever
+from rag.service import RagService
+
+log = logging.getLogger("rag_demo")
+WEB_DIR = PROJECT_ROOT / "web"
+MAX_UPLOAD_BYTES = 30 * 1024 * 1024
+
+
+def check_models(client, settings: Settings) -> None:
+    try:
+        installed = {m["model"] for m in client.list()["models"]}
+    except Exception as error:  # connection refused, timeout, ...
+        raise RuntimeError(
+            f"Cannot reach Ollama at {settings.ollama_host}. Make sure the Ollama app is running."
+        ) from error
+
+    def is_installed(name: str) -> bool:
+        return name in installed or f"{name}:latest" in installed
+
+    missing = [m for m in (settings.embed_model, settings.chat_model) if not is_installed(m)]
+    if missing:
+        commands = "  ".join(f"ollama pull {m}" for m in missing)
+        raise RuntimeError(f"Missing model: {', '.join(missing)}. Run: {commands}")
+
+
+def load_reranker(model_id: str):
+    """The cross-encoder is optional: without it the demo still works, in vector-search order."""
+    if not model_id:
+        return None
+    try:
+        print(f"Loading reranker {model_id} (downloaded once, about 90 MB)...")
+        reranker = CrossEncoderReranker(model_id)
+        reranker.score("warm up", ["warm up"])
+        return reranker
+    except Exception as error:  # missing package, no internet on the first run, ...
+        log.warning("Reranker unavailable (%s); answers will use vector-search order.", error)
+        return None
+
+
+def warm_up(chat: OllamaChat) -> None:
+    """Loads the chat model into GPU memory so the first question is not slow."""
+    try:
+        for _ in chat.stream([{"role": "user", "content": "Merhaba"}]):
+            break
+    except Exception:
+        log.warning("Could not warm up the chat model; the first question may be slow.")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = Settings()
+    client = make_client(settings.ollama_host)
+    check_models(client, settings)
+
+    chat = OllamaChat(client, settings.chat_model, settings.max_new_tokens, settings.context_window)
+    reranker = load_reranker(settings.rerank_model)
+    service = RagService(settings, Retriever(OllamaEmbedder(client, settings.embed_model)), chat, reranker)
+
+    preload = sorted(p for p in settings.notes_dir.glob("*") if p.suffix.lower() in SUPPORTED_SUFFIXES)
+    if preload:
+        print(f"Indexing {len(preload)} documents from {settings.notes_dir} ...")
+        result = service.add_files(preload)
+        print(f"{result['status']['chunks']} chunks indexed.")
+    else:
+        print("No documents in notes/ yet: add them from the web page.")
+
+    threading.Thread(target=warm_up, args=(chat,), daemon=True).start()
+    app.state.service = service
+    app.state.access_code = settings.access_code
+
+    url = os.environ.get("RAG_OPEN_BROWSER")
+    if url:
+        threading.Timer(0.5, webbrowser.open, args=[url]).start()
+    print(f"Ready: {url or 'http://127.0.0.1:' + os.environ.get('RAG_PORT', '8000')}")
+    yield
+
+
+app = FastAPI(title="RAG demo", lifespan=lifespan)
+
+
+def service_of(request: Request) -> RagService:
+    return request.app.state.service
+
+
+# ---------------------------------------------------------------- sharing: access code and guests
+#
+# share.py exposes the app through a Cloudflare tunnel. The tunnel connects from this machine,
+# so the client address is always 127.0.0.1; what tells a visitor apart is the CF-Connecting-IP
+# header that Cloudflare adds to every request it forwards. Local requests never carry it.
+
+ACCESS_COOKIE = "rag_access"
+OPEN_PATHS = {"/api/session", "/api/login"}
+
+
+def is_guest(request: Request) -> bool:
+    return "cf-connecting-ip" in request.headers or "x-forwarded-for" in request.headers
+
+
+def access_token(code: str) -> str:
+    return hashlib.sha256(f"rag-demo:{code}".encode()).hexdigest()
+
+
+def is_authorized(request: Request) -> bool:
+    code = getattr(request.app.state, "access_code", "")
+    if not code or not is_guest(request):
+        return True
+    return hmac.compare_digest(request.cookies.get(ACCESS_COOKIE, ""), access_token(code))
+
+
+@app.middleware("http")
+async def guard_guests(request: Request, call_next):
+    path = request.url.path
+    if path.startswith("/api/") and path not in OPEN_PATHS:
+        if not is_authorized(request):
+            return JSONResponse({"detail": "Enter the access code to continue."}, status_code=401)
+        if is_guest(request) and request.method == "DELETE":
+            return JSONResponse({"detail": "Only the presenter can remove documents."}, status_code=403)
+    return await call_next(request)
+
+
+class Login(BaseModel):
+    code: str = Field(max_length=64)
+
+
+@app.get("/api/session")
+def session(request: Request):
+    guest = is_guest(request)
+    return {"guest": guest, "authorized": is_authorized(request), "can_remove": not guest}
+
+
+@app.post("/api/login")
+def login(body: Login, request: Request, response: Response):
+    code = getattr(request.app.state, "access_code", "")
+    if code and not hmac.compare_digest(body.code.strip().lower(), code.lower()):
+        time.sleep(1)  # slows down guessing
+        raise HTTPException(status_code=401, detail="Wrong access code.")
+    response.set_cookie(ACCESS_COOKIE, access_token(code), httponly=True, samesite="lax", max_age=12 * 3600)
+    return {"authorized": True}
+
+
+class AskRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=1000)
+    compare: bool = True
+
+
+class TextDocument(BaseModel):
+    name: str = Field(default="new_note.txt", max_length=120)
+    text: str = Field(min_length=1, max_length=200_000)
+
+
+@app.get("/api/status")
+def status(request: Request):
+    return service_of(request).status()
+
+
+@app.get("/api/map")
+def map_points(request: Request):
+    return service_of(request).map_points()
+
+
+@app.post("/api/ask")
+def ask(body: AskRequest, request: Request):
+    service = service_of(request)
+
+    def events() -> Iterator[str]:
+        try:
+            for event in service.ask(body.question.strip(), body.compare):
+                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+        except Exception as error:  # surfaced in the UI instead of a silently broken stream
+            log.exception("Failed to answer a question")
+            yield f"data: {json.dumps({'type': 'error', 'message': str(error)}, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
+
+def bad_request(error: Exception) -> HTTPException:
+    return HTTPException(status_code=400, detail=str(error))
+
+
+@app.post("/api/documents/text")
+def add_text(body: TextDocument, request: Request):
+    try:
+        return service_of(request).add_text(body.name, body.text)
+    except ValueError as error:
+        raise bad_request(error) from error
+
+
+@app.post("/api/documents/file")
+async def add_file(request: Request):
+    # Raw body + file name header: avoids a multipart dependency for a single file.
+    # Header values must be ASCII, so the browser sends the file name URL-encoded ("é" -> "%C3%A9").
+    name = Path(unquote(request.headers.get("X-Filename", ""))).name
+    if not name.lower().endswith(SUPPORTED_SUFFIXES):
+        raise HTTPException(status_code=400, detail="Only PDF, TXT and MD files can be added.")
+    content = await request.body()
+    if not content or len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=400, detail="The file is empty or larger than 30 MB.")
+
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / name
+        path.write_bytes(content)
+        try:
+            # Embedding blocks for a while; keep it off the event loop
+            return await run_in_threadpool(service_of(request).add_files, [path])
+        except ValueError as error:
+            raise bad_request(error) from error
+
+
+@app.post("/api/documents/sample")
+def load_samples(request: Request):
+    return service_of(request).load_samples()
+
+
+@app.delete("/api/documents/{source}")
+def remove_document(source: str, request: Request):
+    try:
+        return service_of(request).remove(source)
+    except ValueError as error:
+        raise bad_request(error) from error
+
+
+@app.delete("/api/documents")
+def clear_documents(request: Request):
+    return service_of(request).clear()
+
+
+app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
