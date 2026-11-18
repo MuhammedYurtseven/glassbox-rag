@@ -2,16 +2,16 @@
 chcp 65001 >nul
 cd /d "%~dp0"
 
-set "VENV=%USERPROFILE%\.venvs\rag_demo"
-if not exist "%VENV%\Scripts\python.exe" (
-  echo Python ortami bulunamadi: %VENV%
-  echo Kurulum adimlari icin README.md dosyasina bakin.
+rem Python environment: .venv in the project, or %USERPROFILE%\.venvs\rag_demo (kept outside OneDrive)
+set "PYTHON=%~dp0.venv\Scripts\python.exe"
+if not exist "%PYTHON%" set "PYTHON=%USERPROFILE%\.venvs\rag_demo\Scripts\python.exe"
+if not exist "%PYTHON%" (
+  echo Python environment not found. See "Quick start" in README.md.
   pause
   exit /b 1
 )
 
-echo Demo paylasim icin baslatiliyor...
-echo Paylasimi bitirmek icin bu pencereyi kapatin.
+echo Starting Glassbox RAG with a share link... close this window to stop sharing.
 echo.
-"%VENV%\Scripts\python.exe" -X utf8 share.py
+"%PYTHON%" -X utf8 share.py
 pause
