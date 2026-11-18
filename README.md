@@ -2,7 +2,7 @@
 
 A fully local Retrieval-Augmented Generation assistant that shows how every answer is made.
 
-Upload course notes (PDF, TXT or MD) and ask questions. Each answer cites the passages it is based on, and a step-by-step trace shows the question embedding, the vector search, the reranking and the exact prompt sent to the model. Built as a live demo of Lewis et al., *Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks* (NeurIPS 2020).
+Upload documents (PDF, TXT or MD) and ask questions about them. Each answer cites the passages it is based on, and a step-by-step trace shows the question embedding, the vector search, the reranking and the exact prompt sent to the model. Nothing leaves the machine: embeddings, reranking and generation all run locally.
 
 ## Features
 
@@ -54,7 +54,7 @@ Set environment variables to change the defaults in `rag/config.py`:
 .venv\Scripts\python evaluate.py
 ```
 
-The unit tests use fake models. `evaluate.py` runs the real models on the sample notes: reranking raises retrieval Hit@1 from 90% to 100%, and all six answer checks pass, including questions the notes do not cover. `test_files/` contains a test lecture and a question sheet with expected answers.
+The unit tests use fake models. `evaluate.py` runs the real models on the sample documents: reranking raises retrieval Hit@1 from 90% to 100%, and all six answer checks pass, including questions the documents do not cover. `test_files/` contains a test document and a question sheet with expected answers.
 
 ## Project structure
 
@@ -63,10 +63,10 @@ rag/       pipeline: documents, chunking, retrieval, reranking, prompts, Ollama 
 server.py  FastAPI API and static web UI
 web/       interface (HTML, CSS, JS; no build step)
 tests/     unit and API tests
-samples/   sample Generative AI lecture notes
-colab/     Google Colab version of the demo
+samples/   sample documents for a quick try
+colab/     Google Colab version (Gradio UI)
 ```
 
-## Reference
+## Background
 
-P. Lewis et al., *Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks*, NeurIPS 2020. [arXiv:2005.11401](https://arxiv.org/abs/2005.11401)
+The retrieve-then-generate design follows P. Lewis et al., *Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks*, NeurIPS 2020 ([arXiv:2005.11401](https://arxiv.org/abs/2005.11401)). Unlike the paper, nothing is trained end to end: pretrained embedding, reranking and language models are combined through the prompt, which also means knowledge can be updated by adding or removing a document.
