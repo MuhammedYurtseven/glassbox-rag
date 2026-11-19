@@ -250,4 +250,13 @@ def clear_documents(request: Request):
     return service_of(request).clear()
 
 
-app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
+class RevalidatedStaticFiles(StaticFiles):
+    """Static files the browser must re-check before reuse, so UI edits show up on a normal reload."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
+app.mount("/", RevalidatedStaticFiles(directory=WEB_DIR, html=True), name="web")

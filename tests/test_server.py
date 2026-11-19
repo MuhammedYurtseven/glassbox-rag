@@ -74,3 +74,10 @@ def test_index_page_is_served(client):
     response = client.get("/")
     assert response.status_code == 200
     assert "<html" in response.text.lower()
+
+
+def test_static_files_are_revalidated(client):
+    for path in ("/", "/app.js", "/styles.css", "/logo.png"):
+        response = client.get(path)
+        assert response.status_code == 200
+        assert response.headers["cache-control"] == "no-cache"

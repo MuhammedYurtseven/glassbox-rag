@@ -100,16 +100,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 }
 
 .brand { display: flex; align-items: center; gap: 10px; padding: 6px 8px 18px; }
-.brand-logo {
-  width: 32px;
-  height: 32px;
-  display: grid;
-  place-items: center;
-  border-radius: var(--radius);
-  background: var(--primary);
-  color: var(--on-primary);
-}
-.brand-logo svg { width: 16px; height: 16px; fill: currentColor; stroke: none; }
+.brand-logo { width: 36px; height: 36px; flex: none; display: block; }
 .brand-text { display: flex; flex-direction: column; min-width: 0; }
 .brand-name { font-size: var(--text-base); font-weight: 600; letter-spacing: -0.01em; }
 .brand-course { font-size: var(--text-sm); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -418,10 +409,9 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .chat-sub { display: flex; align-items: center; gap: 6px; font-size: var(--text-sm); color: var(--muted); }
 
 .avatar { width: 32px; height: 32px; display: grid; place-items: center; flex: none; border-radius: 50%; }
-.avatar-bot { background: var(--primary); color: var(--on-primary); }
-.avatar-bot svg { width: 15px; height: 15px; fill: currentColor; stroke: none; }
+.avatar-bot { border-radius: 0; }
+.avatar-bot img { width: 100%; height: 100%; display: block; }
 .avatar-small { width: 28px; height: 28px; }
-.chat-log .avatar-bot { background: var(--bg-subtle); color: var(--muted); border: 1px solid var(--border); }
 .avatar-user { background: var(--border); color: var(--text-2); }
 
 .icon-button { width: 32px; height: 32px; display: grid; place-items: center; border: 1px solid transparent; border-radius: var(--radius); background: none; color: var(--muted); cursor: pointer; }
