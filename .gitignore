@@ -17,3 +17,6 @@ Thumbs.db
 desktop.ini
 .vscode/
 .idea/
+# copies that VS Code extensions drop into the workspace (Code Runner, the Java extension's JDK)
+tempCodeRunnerFile.*
+oracleJdk-*/

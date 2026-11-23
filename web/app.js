@@ -9,6 +9,7 @@ const SAMPLE_QUESTIONS = [
 ];
 
 const NOT_FOUND_PHRASES = ["This is not covered in the course notes", "Bu bilgi ders notlarında yok"];
+const MIN_TEXT_CHARS = 30; // the server drops pages with less text (rag.documents.MIN_PAGE_CHARS)
 // Muted, colour-blind friendly document colours for the embedding map
 const PALETTE = ["#4f46e5", "#ea580c", "#0f766e", "#be185d", "#0284c7", "#65a30d", "#9333ea", "#a16207"];
 const MAP = { width: 640, height: 440, pad: 32 };
@@ -54,10 +55,13 @@ const els = {
   askButton: $("ask-button"),
   textDialog: $("text-dialog"),
   textForm: $("text-form"),
-  docName: $("doc-name"),
+  textName: $("text-name"),
+  textToFile: $("text-to-file"),
   docText: $("doc-text"),
   cancelText: $("cancel-text"),
-  addTextButton: $("add-text-button"),
+  textError: $("text-error"),
+  composerAdd: $("composer-add"),
+  composerMenu: $("composer-menu"),
   accessDialog: $("access-dialog"),
   accessForm: $("access-form"),
   accessCode: $("access-code"),
@@ -128,18 +132,23 @@ async function requestJson(url, options = {}) {
   return body;
 }
 
-/** Reads a server-sent event stream from a POST request. */
-async function* streamEvents(url, payload, signal) {
-  const response = await fetch(url, {
+/** Reads a server-sent event stream from a POST request with a JSON body. */
+function streamEvents(url, payload, signal) {
+  return streamRequest(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
     signal,
   });
+}
+
+/** Reads a server-sent event stream: yields one parsed `data:` object at a time. */
+async function* streamRequest(url, options) {
+  const response = await fetch(url, options);
   if (!response.ok) {
     if (response.status === 401) askForAccessCode();
     const body = await response.json().catch(() => ({}));
-    throw new Error(typeof body.detail === "string" ? body.detail : "Could not send the question.");
+    throw new Error(typeof body.detail === "string" ? body.detail : `Request failed (${response.status}).`);
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -264,13 +273,14 @@ function renderGreeting() {
   const docs = state.status?.documents ?? [];
   const text = docs.length
     ? `<p>Hello! I'm ready to answer questions about your knowledge base. I have indexed ${documentLinks(docs)}.</p><p>Every answer cites the passages it is based on.</p>`
-    : "<p>Hello! Upload your course materials on the left and I'll answer questions about them, citing the exact passages I used.</p>";
+    : "<p>Hello! Upload your course materials and I'll answer questions about them, citing the exact passages I used.</p>";
   addMessage("bot", text).querySelector(".msg-meta").remove();
 
-  if (docs.some((d) => d.sample)) {
+  const questions = suggestedQuestions();
+  if (questions.length) {
     const list = document.createElement("div");
     list.className = "suggestions";
-    for (const question of SAMPLE_QUESTIONS) {
+    for (const question of questions) {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "suggestion";
@@ -330,8 +340,8 @@ async function ask(rawQuestion) {
   els.chatLog.querySelector(".suggestions")?.remove();
   els.question.value = "";
 
-  // Only the newest answer keeps its pipeline trace open
-  for (const open of els.chatLog.querySelectorAll(".trace.is-open")) open.querySelector(".trace-head").click();
+  // The Pipeline page shows the latest question only, so only the newest answer links to it
+  for (const link of els.chatLog.querySelectorAll(".pipeline-link")) link.remove();
 
   addMessage("user", `<p>${escapeHtml(question)}</p>`);
   const message = addMessage("bot", '<span class="typing" aria-label="Thinking"><span></span><span></span><span></span></span>');
@@ -340,16 +350,20 @@ async function ask(rawQuestion) {
   const meta = message.querySelector(".msg-meta");
   const answer = document.createElement("div");
   const sources = document.createElement("div");
-  const trace = createTrace();
-  stack.insertBefore(trace.el, bubble);
-  let retrievalMs = 0;
-  let candidateTexts = new Map(); // chunk position -> text, for the rerank step
+  const pipelineLink = document.createElement("button");
+  pipelineLink.type = "button";
+  pipelineLink.className = "pipeline-link";
+  pipelineLink.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5V12a3 3 0 0 0 3 3h6.5"/></svg>See how this answer was made';
+  pipelineLink.addEventListener("click", () => openPipelineStage("retrieval"));
+  stack.insertBefore(pipelineLink, meta);
 
   const controller = new AbortController();
   state.controller = controller;
   setAsking(true);
 
   const compare = els.compare.checked;
+  pipelineRunStarted(question, compare);
+  let runError = null;
   let rag = "";
   let plain = "";
   let compareText = null;
@@ -383,19 +397,8 @@ async function ask(rawQuestion) {
 
   try {
     for await (const event of streamEvents("/api/ask", { question, compare }, controller.signal)) {
-      if (event.type === "embedding") {
-        retrievalMs += event.ms;
-        trace.complete(0, event.ms, embeddingDetail(event));
-      } else if (event.type === "candidates") {
-        retrievalMs += event.ms;
-        candidateTexts = new Map(event.hits.map((h) => [h.position, h.text]));
-        trace.complete(1, event.ms, candidatesDetail(event));
-      } else if (event.type === "reranked") {
-        retrievalMs += event.ms;
-        trace.complete(2, event.ms, rerankDetail(event, candidateTexts));
-      } else if (event.type === "prompt") {
-        trace.complete(3, null, promptDetail(event));
-      } else if (event.type === "sources") {
+      pipelineRunEvent(event); // the stage-by-stage details are shown on the Pipeline page
+      if (event.type === "sources") {
         searchMs = event.search_ms;
         state.lastHits = event.hits;
         state.lastQuery = event.query_point;
@@ -412,16 +415,14 @@ async function ask(rawQuestion) {
           block.className = "compare-block is-clamped";
           block.innerHTML = '<p class="compare-label">Same model without your documents</p><div class="compare-text"></div>';
           compareText = block.querySelector(".compare-text");
-          stack.insertBefore(block, meta);
+          stack.insertBefore(block, pipelineLink);
         }
         plain += event.delta;
         showPlain(true);
       } else if (event.type === "done") {
         showAnswer(false);
         if (compareText) finishPlain();
-        trace.complete(4, event.rag_s * 1000, generationDetail(event));
-        trace.setPromptTokens(event.prompt_tokens);
-        trace.finish(`retrieval ${formatMs(retrievalMs)} · answer ${event.rag_s.toFixed(1)} s`);
+        if (NOT_FOUND_PHRASES.some((p) => rag.trim().startsWith(p))) stack.insertBefore(missingInfoHint(), pipelineLink);
         const parts = [`retrieval ${searchMs} ms`, `answer ${event.rag_s.toFixed(1)} s`];
         if (event.plain_s !== undefined) parts.push(`without documents ${event.plain_s.toFixed(1)} s`);
         meta.textContent = parts.join(" · ");
@@ -431,7 +432,7 @@ async function ask(rawQuestion) {
       scrollChatToEnd();
     }
   } catch (error) {
-    trace.stop();
+    runError = error;
     if (error.name === "AbortError") {
       if (rag) showAnswer(false);
       if (compareText) finishPlain();
@@ -443,193 +444,63 @@ async function ask(rawQuestion) {
   } finally {
     state.controller = null;
     setAsking(false);
-    if (hasDocuments()) els.question.focus();
+    pipelineRunEnded(runError);
+    if (hasDocuments()) els.question.focus(); // ready for the follow-up question
   }
 }
 
-// ------------------------------------------------------------------ pipeline trace
-
-const TRACE_STEPS = ["Embed the question", "Vector search", "Rerank", "Build the prompt", "Generate the answer"];
-
-function formatMs(ms) {
-  return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`;
+/** Under a "not covered" answer: add the missing document without leaving the chat. */
+function missingInfoHint() {
+  const hint = document.createElement("div");
+  hint.className = "answer-hint";
+  hint.innerHTML = "<span>Not in your documents yet. Add it, then ask again:</span>";
+  for (const [label, run] of [["Paste text", openTextDialog], ["Upload a file", () => els.fileInput.click()]]) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.addEventListener("click", run);
+    hint.appendChild(button);
+  }
+  return hint;
 }
 
-/** The "How this answer was made" timeline; each step fills in as its event arrives. */
-function createTrace() {
-  const el = document.createElement("div");
-  el.className = "trace is-open";
-  el.innerHTML = `
-    <button type="button" class="trace-head" aria-expanded="true">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>
-      <span>How this answer was made</span>
-      <span class="trace-summary"></span>
-      <svg class="trace-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
-    </button>
-    <ol class="trace-steps">
-      ${TRACE_STEPS.map((name, i) => `
-        <li class="trace-step" data-state="${i === 0 ? "running" : "pending"}">
-          <span class="trace-dot" aria-hidden="true"></span>
-          <div class="trace-body">
-            <div class="trace-row"><span class="trace-name">${name}</span><span class="trace-ms"></span></div>
-            <div class="trace-detail"></div>
-          </div>
-        </li>`).join("")}
-    </ol>`;
-  const steps = [...el.querySelectorAll(".trace-step")];
-  const head = el.querySelector(".trace-head");
-  head.addEventListener("click", () => head.setAttribute("aria-expanded", String(el.classList.toggle("is-open"))));
-  el.addEventListener("click", (event) => {
-    const more = event.target.closest(".trace-more");
-    if (more) {
-      const list = more.previousElementSibling;
-      const collapsed = list.dataset.collapsed === "true";
-      list.dataset.collapsed = String(!collapsed);
-      more.textContent = collapsed ? "Show fewer" : `Show all ${list.children.length} candidates`;
-      return;
-    }
-    const link = event.target.closest(".trace-link");
-    if (!link) return;
-    const prompt = link.nextElementSibling;
-    prompt.hidden = !prompt.hidden;
-    link.textContent = prompt.hidden ? "View the full prompt" : "Hide the prompt";
-  });
+// ------------------------------------------------------------------ adding from the chat
 
-  return {
-    el,
-    complete(index, ms, html) {
-      const step = steps[index];
-      step.dataset.state = "done";
-      if (ms !== null && ms !== undefined) step.querySelector(".trace-ms").textContent = formatMs(ms);
-      if (html) step.querySelector(".trace-detail").innerHTML = html;
-      const next = steps[index + 1];
-      if (next && next.dataset.state === "pending") next.dataset.state = "running";
-    },
-    setPromptTokens(tokens) {
-      const target = el.querySelector(".prompt-tokens");
-      if (target && tokens) target.textContent = `${tokens.toLocaleString()} tokens (counted by the model)`;
-    },
-    stop() {
-      for (const step of steps) if (step.dataset.state === "running") step.dataset.state = "pending";
-    },
-    finish(summary) {
-      el.querySelector(".trace-summary").textContent = summary;
-    },
-  };
+function toggleComposerMenu(open) {
+  const show = open ?? els.composerMenu.hidden;
+  els.composerMenu.hidden = !show;
+  els.composerAdd.setAttribute("aria-expanded", String(show));
+  if (show) els.composerMenu.querySelector("button").focus();
 }
 
-function bar(fraction) {
-  return `<span class="tl-bar"><i style="width:${Math.round(Math.max(0, Math.min(1, fraction)) * 100)}%"></i></span>`;
-}
-
-function snippet(text, length = 90) {
-  const flat = text.replace(/\s+/g, " ").trim();
-  return flat.length > length ? `${flat.slice(0, length).trimEnd()}…` : flat;
-}
+const NOTE_TITLE_CHARS = 40;
 
 /**
- * One retrieved chunk in the trace. The first words of the chunk identify it (several chunks often
- * come from the same file); clicking opens the full text and an explanation of its scores.
+ * A readable name for pasted text, from its first words: "Final exam announcement" -> "Final exam announcement.txt".
+ * Cut at a word boundary, and numbered when the name is taken ("… (2).txt"), so a new note never
+ * silently replaces an earlier one that starts the same way.
  */
-function chunkItem({ rank, text, source, page, score, scoreTitle, badge = "", explanation }) {
-  return `
-    <li>
-      <details class="chunk">
-        <summary>
-          <span class="tl-rank">#${rank}</span>
-          <span class="chunk-main">
-            <span class="chunk-snippet">${escapeHtml(snippet(text))}</span>
-            <span class="chunk-meta">${escapeHtml(source)} · page ${page}</span>
-          </span>
-          <span class="chunk-score" title="${scoreTitle}">${score.toFixed(2)}${bar(score)}</span>
-          ${badge}
-        </summary>
-        <div class="chunk-body">
-          <p class="chunk-explanation">${explanation}</p>
-          <blockquote class="chunk-text">${escapeHtml(text)}</blockquote>
-        </div>
-      </details>
-    </li>`;
+function nameFromText(text) {
+  const firstLine = text.trim().split("\n")[0].replace(/[\\/:*?"<>|#%]+/g, " ").replace(/\s+/g, " ").trim();
+  let title = firstLine.length > NOTE_TITLE_CHARS
+    ? firstLine.slice(0, NOTE_TITLE_CHARS + 1).replace(/\s+\S*$/, "") || firstLine.slice(0, NOTE_TITLE_CHARS)
+    : firstLine;
+  title = title.replace(/[.\s]+$/, "") || "Note";
+  const taken = new Set((state.status?.documents ?? []).map((d) => d.source.toLowerCase()));
+  let name = `${title}.txt`;
+  for (let n = 2; taken.has(name.toLowerCase()); n += 1) name = `${title} (${n}).txt`;
+  return name;
 }
 
-function embeddingDetail(event) {
-  const preview = event.preview.map((v) => (v < 0 ? "−" : "") + Math.abs(v).toFixed(3)).join(", ");
-  return `<p><code>${escapeHtml(event.model)}</code> turned the question into a ${event.dimensions}-dimensional vector.</p>
-    <code class="trace-vector">[${preview}, …]</code>`;
+function showTextName() {
+  els.textName.textContent = nameFromText(els.docText.value);
 }
 
-const SHOWN_CANDIDATES = 5;
-
-function candidatesDetail(event) {
-  const rows = event.hits.map((h) => chunkItem({
-    rank: h.rank,
-    text: h.text,
-    source: h.source,
-    page: h.page,
-    score: h.score,
-    scoreTitle: "Cosine similarity",
-    explanation: `Cosine similarity <b>${h.score.toFixed(2)}</b> between the question vector and this chunk's vector `
-      + "(1 = pointing the same way, 0 = unrelated). Fast, because every chunk was embedded once in advance.",
-  }));
-  const hidden = rows.length - SHOWN_CANDIDATES;
-  return `<p>Compared the question vector with all ${plural(event.searched, "chunk")} by cosine similarity; the ${event.hits.length} closest become candidates. Click a row to read it.</p>
-    <ul class="trace-list" data-collapsed="true">${rows.join("")}</ul>
-    ${hidden > 0 ? `<button type="button" class="trace-link trace-more" data-more="${hidden}">Show all ${event.hits.length} candidates</button>` : ""}`;
-}
-
-function movement(item) {
-  if (item.vector_rank === item.rank) return '<span class="tl-move is-same">= same</span>';
-  const up = item.vector_rank > item.rank;
-  return `<span class="tl-move ${up ? "is-up" : "is-down"}">${up ? "↑" : "↓"} from #${item.vector_rank}</span>`;
-}
-
-function rerankItem(item, texts) {
-  const verdict = item.vector_rank === item.rank
-    ? "It keeps its place."
-    : item.vector_rank > item.rank
-      ? `It moves <b>up ${item.vector_rank - item.rank}</b> place${item.vector_rank - item.rank === 1 ? "" : "s"}: read together with the question, it answers it better than its vector suggested.`
-      : `It moves <b>down ${item.rank - item.vector_rank}</b> place${item.rank - item.vector_rank === 1 ? "" : "s"}: it shares words with the question but answers it less well.`;
-  return chunkItem({
-    rank: item.rank,
-    text: texts.get(item.position) ?? "",
-    source: item.source,
-    page: item.page,
-    score: item.relevance,
-    scoreTitle: "Cross-encoder relevance",
-    badge: movement(item),
-    explanation: `Vector search: cosine <b>${item.cosine.toFixed(2)}</b>, rank #${item.vector_rank} → `
-      + `cross-encoder: relevance <b>${item.relevance.toFixed(2)}</b>, rank #${item.rank}. ${verdict}`,
-  });
-}
-
-function rerankDetail(event, texts) {
-  if (!event.model) {
-    return `<p>Reranking is off, so the vector-search order is kept and the top ${event.kept} go to the model.</p>`;
-  }
-  if (event.skipped) {
-    return `<p><b>Skipped.</b> ${escapeHtml(event.skipped)} The multilingual vector search (bge-m3) still works; its top ${event.kept} go to the model.</p>`;
-  }
-  const kept = event.ranking.slice(0, event.kept).map((r) => rerankItem(r, texts));
-  const dropped = event.ranking
-    .filter((r) => r.vector_rank <= event.kept && r.rank > event.kept)
-    .map((r) => rerankItem(r, texts));
-  return `<p><code>${escapeHtml(event.model.split("/").pop())}</code> reads the question and each candidate <i>together</i> and scores how well the chunk answers it (0–1). Slower than vector search, so it only re-orders the ${event.ranking.length} candidates; the top ${event.kept} go to the model.</p>
-    <ul class="trace-list">${kept.join("")}</ul>
-    ${dropped.length ? `<p class="trace-dropped">Dropped from the vector top ${event.kept}:</p><ul class="trace-list is-dropped">${dropped.join("")}</ul>` : ""}`;
-}
-
-function promptDetail(event) {
-  const text = event.messages.map((m) => `### ${m.role}\n${m.content}`).join("\n\n");
-  return `<p>The rules, ${plural(event.chunks, "numbered chunk")} and the question: <span class="prompt-tokens">about ${event.approx_tokens.toLocaleString()} tokens</span>.</p>
-    <button type="button" class="trace-link">View the full prompt</button>
-    <pre class="trace-prompt" hidden>${escapeHtml(text)}</pre>`;
-}
-
-function generationDetail(event) {
-  const parts = [`<code>${escapeHtml(event.model)}</code> wrote the answer`];
-  if (event.output_tokens) parts.push(`${event.output_tokens} tokens at ${event.tokens_per_s} tokens/s`);
-  const first = event.first_token_s != null ? `; the first token appeared after ${event.first_token_s} s` : "";
-  return `<p>${parts.join(": ")}${first}.</p>`;
+function openTextDialog() {
+  showTextName();
+  els.textError.hidden = true;
+  els.textDialog.showModal();
+  els.docText.focus();
 }
 
 // ------------------------------------------------------------------ knowledge base
@@ -671,6 +542,7 @@ function renderStatus() {
   els.clearButton.hidden = !docs.length || !state.session.can_remove;
   renderFiles();
   renderGreeting();
+  renderPipeline();
 }
 
 function renderFiles() {
@@ -725,9 +597,11 @@ function renderFiles() {
 }
 
 function showNotice(message, kind = "ok") {
-  els.notice.hidden = false;
-  els.notice.dataset.kind = kind;
-  els.notice.textContent = message;
+  for (const notice of [els.notice, document.getElementById("pl-notice")]) {
+    notice.hidden = false;
+    notice.dataset.kind = kind;
+    notice.textContent = message;
+  }
 }
 
 async function refreshStatus(status) {
@@ -735,13 +609,17 @@ async function refreshStatus(status) {
   // Earlier answers point at chunk positions that may no longer exist on the map
   state.lastHits = [];
   state.lastQuery = null;
+  pipelineLibraryChanged();
   renderStatus();
   await loadMap();
 }
 
-function announceAdded(names) {
+/** A note in the chat after adding documents. Pasted notes are quoted, since they have no meaningful file name. */
+function announceAdded(names, notes = false) {
   if (!state.conversationStarted || !names.length) return;
-  const label = names.length === 1 ? `<b>${escapeHtml(names[0])}</b> was added` : `<b>${names.length} documents</b> were added`;
+  const label = notes
+    ? `Your note <b>“${escapeHtml(names[0].replace(/\.txt$/i, ""))}”</b> was added`
+    : names.length === 1 ? `<b>${escapeHtml(names[0])}</b> was added` : `<b>${names.length} documents</b> were added`;
   const action = state.lastQuestion
     ? { label: "Ask again", run: () => ask(state.lastQuestion) }
     : null;
@@ -751,18 +629,19 @@ function announceAdded(names) {
 async function runLibraryAction(action) {
   if (state.busy) return;
   state.busy = true;
-  els.dropzone.classList.add("is-busy");
+  for (const zone of document.querySelectorAll(".dropzone")) zone.classList.add("is-busy");
   try {
     await action();
   } catch (error) {
     showNotice(error.message, "error");
   } finally {
     state.busy = false;
-    els.dropzone.classList.remove("is-busy");
+    for (const zone of document.querySelectorAll(".dropzone")) zone.classList.remove("is-busy");
   }
 }
 
-async function addFiles(fileList) {
+/** Adds files one at a time; `note` marks text pasted by the user, which is announced by its content. */
+async function addFiles(fileList, { note = false } = {}) {
   const files = [...fileList];
   if (!files.length) return;
   els.fileInput.value = "";
@@ -771,15 +650,25 @@ async function addFiles(fileList) {
     renderFiles();
 
     const added = [];
+    const failed = [];
     for (const file of files) {
+      pipelineIndexingStarted(file.name);
       try {
-        const result = await requestJson("/api/documents/file", {
+        let result = null;
+        const events = streamRequest("/api/documents/file/stream", {
           method: "POST",
           headers: { "X-Filename": encodeURIComponent(file.name) },
           body: file,
         });
+        for await (const event of events) {
+          if (event.type === "stage") pipelineIndexingStage(event);
+          else if (event.type === "done") result = event;
+          else if (event.type === "error") throw new Error(event.message);
+        }
+        if (!result) throw new Error("The upload stopped before it finished.");
         for (const skipped of result.skipped) {
           state.pending.set(skipped.source, { status: "failed", reason: skipped.reason, size: file.size });
+          failed.push(`${skipped.source}: ${skipped.reason}`);
         }
         if (result.added.length) {
           state.pending.delete(file.name);
@@ -789,14 +678,19 @@ async function addFiles(fileList) {
         state.status = result.status;
         renderStatus();
       } catch (error) {
-        state.pending.set(file.name, { status: "failed", reason: error.message.replace(/\.$/, ""), size: file.size });
+        const reason = error.message.replace(/\.$/, "");
+        state.pending.set(file.name, { status: "failed", reason, size: file.size });
+        failed.push(`${file.name}: ${reason}`);
         renderFiles();
+      } finally {
+        pipelineIndexingEnded();
       }
     }
+    pipelineDocumentsAdded(added);
     await refreshStatus(state.status);
-    if (added.length) showNotice(`${plural(added.length, "document")} indexed. The model was not retrained; only the index changed.`);
-    else showNotice("No document could be indexed. See the reasons in the table.", "error");
-    announceAdded(added);
+    if (failed.length) showNotice(`Could not add ${failed.join("; ")}.`, "error");
+    else showNotice(`${plural(added.length, note ? "note" : "document")} indexed. The model was not retrained; only the index changed.`);
+    announceAdded(added, note);
   });
 }
 
@@ -805,26 +699,20 @@ function dismissFailed(name) {
   renderFiles();
 }
 
+/** Pasted text becomes a .txt file and is added like an upload, so the Prepare stages light up for it too. */
 async function addText(event) {
   event.preventDefault();
-  const name = els.docName.value;
-  await runLibraryAction(async () => {
-    els.addTextButton.disabled = true;
-    try {
-      const result = await requestJson("/api/documents/text", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, text: els.docText.value }),
-      });
-      els.textDialog.close();
-      result.added.forEach((a) => state.freshSources.add(a.source));
-      await refreshStatus(result.status);
-      showNotice(`${result.added[0].source} indexed. The model was not retrained; only the index changed.`);
-      announceAdded(result.added.map((a) => a.source));
-    } finally {
-      els.addTextButton.disabled = false;
-    }
-  });
+  const text = els.docText.value.trim();
+  const name = nameFromText(text);
+  if (text.length < MIN_TEXT_CHARS) {
+    els.textError.textContent = text
+      ? `The text is too short to index (at least ${MIN_TEXT_CHARS} characters).`
+      : "There is no text to add.";
+    els.textError.hidden = false;
+    return;
+  }
+  els.textDialog.close();
+  await addFiles([new File([text], name, { type: "text/plain" })], { note: true });
 }
 
 async function loadSamples() {
@@ -992,6 +880,7 @@ function showView(name) {
     view.hidden = view.id !== `view-${name}`;
   }
   if (name === "map") renderMap();
+  if (name === "pipeline") renderPipeline();
 }
 
 // ------------------------------------------------------------------ wiring
@@ -1000,6 +889,7 @@ function bindEvents() {
   for (const button of document.querySelectorAll(".nav-item[data-view]")) {
     button.addEventListener("click", () => showView(button.dataset.view));
   }
+  initPipeline();
 
   els.askForm.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -1028,7 +918,29 @@ function bindEvents() {
 
   els.sampleButton.addEventListener("click", loadSamples);
   els.clearButton.addEventListener("click", clearLibrary);
-  els.openTextDialog.addEventListener("click", () => els.textDialog.showModal());
+  els.openTextDialog.addEventListener("click", openTextDialog);
+  els.docText.addEventListener("input", showTextName);
+  els.textToFile.addEventListener("click", () => {
+    els.textDialog.close();
+    els.fileInput.click();
+  });
+
+  els.composerAdd.addEventListener("click", () => toggleComposerMenu());
+  els.composerMenu.addEventListener("click", (event) => {
+    const item = event.target.closest("[data-add]");
+    if (!item) return;
+    toggleComposerMenu(false);
+    if (item.dataset.add === "file") els.fileInput.click();
+    else openTextDialog();
+  });
+  document.addEventListener("click", (event) => {
+    if (!els.composerMenu.hidden && !event.target.closest("#composer-menu, #composer-add")) toggleComposerMenu(false);
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || els.composerMenu.hidden) return;
+    toggleComposerMenu(false);
+    els.composerAdd.focus();
+  });
   els.cancelText.addEventListener("click", () => els.textDialog.close());
   els.textForm.addEventListener("submit", addText);
 
