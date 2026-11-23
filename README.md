@@ -2,13 +2,15 @@
 
 A fully local Retrieval-Augmented Generation assistant that shows how every answer is made.
 
-Upload documents (PDF, TXT or MD) and ask questions about them. Each answer cites the passages it is based on, and a step-by-step trace shows the question embedding, the vector search, the reranking and the exact prompt sent to the model. Nothing leaves the machine: embeddings, reranking and generation all run locally.
+Upload documents (PDF, TXT or MD) and ask questions about them. Each answer cites the passages it is based on, and a Pipeline page shows every stage behind it: parsing, chunking, embeddings, the vector search, the reranking and the exact prompt sent to the model. Nothing leaves the machine: embeddings, reranking and generation all run locally.
 
 ## Features
 
 - Answers grounded in your documents, with numbered citations
 - Two-stage retrieval: vector search with bge-m3 and FAISS, then cross-encoder reranking
-- A live trace of every pipeline step for each answer
+- A Pipeline page that walks through all nine stages (document → parsing → chunking → embeddings → retrieval → reranking → context → answer → evaluation) with the real data of each stage
+- Built-in evaluation on your own test questions: retrieval Hit@1 / Hit@k for keyword search (BM25), vector search and reranking, a Hit@k curve over k, and an answer check (expected answer, or "not covered" when the documents do not answer)
+- Document structure: headings from PDF font sizes and Markdown titles, shown per section; an experiment that embeds each chunk with its section title and measures the effect
 - Side-by-side comparison with the same model answering without your documents
 - Add or remove documents while it runs, without retraining anything
 - Runs offline on a consumer GPU through Ollama; optional share link protected by an access code
@@ -46,6 +48,7 @@ Set environment variables to change the defaults in `rag/config.py`:
 | `RAG_RERANK_MODEL` | `cross-encoder/ms-marco-MiniLM-L-6-v2` (empty to disable) |
 | `RAG_CANDIDATES` / `RAG_TOP_K` | `20` / `5` |
 | `RAG_CHUNK_SIZE` | `600` characters |
+| `RAG_SECTION_TITLES` | `0` (set to `1` to embed each chunk with its section title) |
 
 ## Testing
 
@@ -54,7 +57,7 @@ Set environment variables to change the defaults in `rag/config.py`:
 .venv\Scripts\python evaluate.py
 ```
 
-The unit tests use fake models. `evaluate.py` runs the real models on the sample documents: reranking raises retrieval Hit@1 from 90% to 100%, and all six answer checks pass, including questions the documents do not cover. `test_files/` contains a test document and a question sheet with expected answers.
+The unit tests use fake models. `evaluate.py` runs the real models on the sample documents. On the 19 built-in questions (sample notes and `test_files/test_lecture.pdf`), retrieval Hit@1 is 74% with BM25, 95% with vector search and 100% after reranking, and 21 of 21 answer checks pass, including questions the documents do not cover. `test_files/` contains the test document and a question sheet with expected answers.
 
 ## Project structure
 
@@ -64,7 +67,6 @@ server.py  FastAPI API and static web UI
 web/       interface (HTML, CSS, JS; no build step)
 tests/     unit and API tests
 samples/   sample documents for a quick try
-colab/     Google Colab version (Gradio UI)
 ```
 
 ## Background

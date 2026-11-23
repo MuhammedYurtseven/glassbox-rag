@@ -31,6 +31,12 @@ class Settings:
     candidates: int = field(default_factory=lambda: int(_env("CANDIDATES", "20")))
 
     chunk_size: int = field(default_factory=lambda: int(_env("CHUNK_SIZE", "600")))
+    # Embed each chunk together with the title of its section (detected from font size or Markdown
+    # headings). Off by default: on the bundled test questions it lowered vector-search Hit@1
+    # (94.7% -> 84.2%); the Evaluation stage measures both settings on your own documents.
+    section_titles: bool = field(
+        default_factory=lambda: _env("SECTION_TITLES", "0").strip().lower() in ("1", "true", "yes", "on")
+    )
     top_k: int = field(default_factory=lambda: int(_env("TOP_K", "5")))
     max_new_tokens: int = field(default_factory=lambda: int(_env("MAX_NEW_TOKENS", "400")))
     context_window: int = field(default_factory=lambda: int(_env("CONTEXT_WINDOW", "4096")))

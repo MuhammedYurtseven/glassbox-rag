@@ -25,10 +25,15 @@ class Hit:
     score: float   # cosine similarity in [-1, 1]
 
 
-def embedding_text(chunk: Chunk) -> str:
-    # The file name ("hafta3_bagli_liste") is often the best summary of a chunk's topic,
-    # so it is embedded with the text. The chunk text itself stays unchanged.
-    return f"{Path(chunk.source).stem.replace('_', ' ')}\n{chunk.text}"
+def embedding_text(chunk: Chunk, with_section: bool = True) -> str:
+    """What is embedded for a chunk. The file name ("hafta3_bagli_liste") and the section title
+    ("2. LoRA: Low-Rank Adaptation") often name the topic better than the chunk itself, so they
+    are embedded with it ("contextual chunk headers"). The chunk text the model reads stays unchanged."""
+    parts = [Path(chunk.source).stem.replace("_", " ")]
+    if with_section and chunk.section and not chunk.text.startswith(chunk.section):
+        parts.append(chunk.section)
+    parts.append(chunk.text)
+    return "\n".join(parts)
 
 
 def normalize_rows(vectors: np.ndarray) -> np.ndarray:
@@ -40,8 +45,9 @@ def normalize_rows(vectors: np.ndarray) -> np.ndarray:
 class Retriever:
     """Keeps chunks, their vectors and the FAISS index in sync. Safe to use from several threads."""
 
-    def __init__(self, embedder: Embedder) -> None:
+    def __init__(self, embedder: Embedder, with_sections: bool = False) -> None:
         self._embedder = embedder
+        self.with_sections = with_sections
         self._lock = threading.RLock()
         self._chunks: list[Chunk] = []
         self._vectors: np.ndarray | None = None
@@ -57,6 +63,13 @@ class Retriever:
         with self._lock:
             return self._vectors
 
+    @property
+    def embedder(self) -> Embedder:
+        return self._embedder
+
+    def embedding_text(self, chunk: Chunk) -> str:
+        return embedding_text(chunk, self.with_sections)
+
     def __len__(self) -> int:
         with self._lock:
             return len(self._chunks)
@@ -67,7 +80,7 @@ class Retriever:
     def add(self, new_chunks: Sequence[Chunk]) -> None:
         if not new_chunks:
             return
-        vectors = normalize_rows(self._embedder.embed([embedding_text(c) for c in new_chunks]))
+        vectors = normalize_rows(self._embedder.embed([self.embedding_text(c) for c in new_chunks]))
         with self._lock:
             self._vectors = vectors if self._vectors is None else np.vstack([self._vectors, vectors])
             self._chunks.extend(new_chunks)

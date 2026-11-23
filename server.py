@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 
 from rag.config import PROJECT_ROOT, Settings
 from rag.documents import SUPPORTED_SUFFIXES
+from rag.evaluation import EvalCase
 from rag.ollama_backend import OllamaChat, OllamaEmbedder, make_client
 from rag.rerank import CrossEncoderReranker
 from rag.retrieval import Retriever
@@ -80,7 +81,7 @@ async def lifespan(app: FastAPI):
 
     chat = OllamaChat(client, settings.chat_model, settings.max_new_tokens, settings.context_window)
     reranker = load_reranker(settings.rerank_model)
-    service = RagService(settings, Retriever(OllamaEmbedder(client, settings.embed_model)), chat, reranker)
+    service = RagService(settings, Retriever(OllamaEmbedder(client, settings.embed_model), settings.section_titles), chat, reranker)
 
     preload = sorted(p for p in settings.notes_dir.glob("*") if p.suffix.lower() in SUPPORTED_SUFFIXES)
     if preload:
@@ -222,7 +223,7 @@ async def add_file(request: Request):
     if not content or len(content) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=400, detail="The file is empty or larger than 30 MB.")
 
-    with tempfile.TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         path = Path(folder) / name
         path.write_bytes(content)
         try:
@@ -230,6 +231,36 @@ async def add_file(request: Request):
             return await run_in_threadpool(service_of(request).add_files, [path])
         except ValueError as error:
             raise bad_request(error) from error
+        except Exception as error:  # a corrupt or encrypted PDF raises the PDF library's own errors
+            log.exception("Could not read %s", name)
+            raise HTTPException(status_code=400, detail=f"Could not read {name}: {error}") from error
+
+
+@app.post("/api/documents/file/stream")
+async def add_file_streaming(request: Request):
+    """Same as /api/documents/file, but streams an event after each Prepare stage
+    (document read, parsed, chunked, embedded), so the UI can show them in order."""
+    name = Path(unquote(request.headers.get("X-Filename", ""))).name
+    if not name.lower().endswith(SUPPORTED_SUFFIXES):
+        raise HTTPException(status_code=400, detail="Only PDF, TXT and MD files can be added.")
+    content = await request.body()
+    if not content or len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=400, detail="The file is empty or larger than 30 MB.")
+    service = service_of(request)
+
+    def events() -> Iterator[str]:
+        # The temporary file must outlive the request handler: the stream reads it later
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            path = Path(folder) / name
+            path.write_bytes(content)
+            try:
+                for event in service.add_file_streaming(path):
+                    yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+            except Exception as error:
+                log.exception("Failed to add %s", name)
+                yield f"data: {json.dumps({'type': 'error', 'message': str(error)}, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
 
 @app.post("/api/documents/sample")
@@ -248,6 +279,85 @@ def remove_document(source: str, request: Request):
 @app.delete("/api/documents")
 def clear_documents(request: Request):
     return service_of(request).clear()
+
+
+# ---------------------------------------------------------------- pipeline view: one stage at a time
+
+def not_found(error: Exception) -> HTTPException:
+    return HTTPException(status_code=404, detail=str(error))
+
+
+@app.get("/api/pipeline/documents/{source}/pages")
+def document_pages(source: str, request: Request):
+    try:
+        return service_of(request).document_pages(source)
+    except LookupError as error:
+        raise not_found(error) from error
+
+
+@app.get("/api/pipeline/documents/{source}/chunks")
+def document_chunks(source: str, request: Request):
+    try:
+        return service_of(request).document_chunks(source)
+    except LookupError as error:
+        raise not_found(error) from error
+
+
+@app.get("/api/pipeline/chunks/{position}/vector")
+def chunk_vector(position: int, request: Request):
+    try:
+        return service_of(request).chunk_vector(position)
+    except LookupError as error:
+        raise not_found(error) from error
+
+
+class EvalCaseBody(BaseModel):
+    question: str = Field(min_length=1, max_length=1000)
+    source: str | None = Field(default=None, max_length=255)  # None: the documents do not cover it
+    page: int | None = Field(default=None, ge=1)
+    answer: str | None = Field(default=None, max_length=300)  # what a correct answer contains
+
+    def to_case(self) -> EvalCase:
+        return EvalCase(self.question.strip(), self.source or None, self.page, (self.answer or "").strip() or None)
+
+
+class EvaluationRequest(BaseModel):
+    cases: list[EvalCaseBody] = Field(max_length=50)
+
+
+@app.get("/api/evaluation/cases")
+def suggested_cases(request: Request):
+    return service_of(request).suggested_cases()
+
+
+@app.post("/api/evaluation")
+def evaluate(body: EvaluationRequest, request: Request):
+    try:
+        return service_of(request).evaluate([c.to_case() for c in body.cases])
+    except ValueError as error:
+        raise bad_request(error) from error
+
+
+@app.post("/api/evaluation/answers")
+def evaluate_answers(body: EvaluationRequest, request: Request):
+    """Answers every test question with the full pipeline and checks it; one event per question."""
+    cases = [c.to_case() for c in body.cases]
+    stream = service_of(request).evaluate_answers(cases)
+    try:
+        first = next(stream)  # input errors become a 400 before the stream starts
+    except ValueError as error:
+        raise bad_request(error) from error
+
+    def events() -> Iterator[str]:
+        try:
+            yield f"data: {json.dumps(first, ensure_ascii=False)}\n\n"
+            for event in stream:
+                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+        except Exception as error:
+            log.exception("Failed to check the answers")
+            yield f"data: {json.dumps({'type': 'error', 'message': str(error)}, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
 
 class RevalidatedStaticFiles(StaticFiles):

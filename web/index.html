@@ -24,7 +24,12 @@
 
       <nav class="nav">
         <p class="nav-label">Workspace</p>
-        <button class="nav-item is-active" type="button" data-view="knowledge">
+        <button class="nav-item is-active" type="button" data-view="pipeline">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5V12a3 3 0 0 0 3 3h6.5"/></svg>
+          <span>Pipeline</span>
+          <span class="nav-count" id="nav-pipeline-count"></span>
+        </button>
+        <button class="nav-item" type="button" data-view="knowledge">
           <svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>
           <span>Knowledge base</span>
           <span class="nav-count" id="nav-count"></span>
@@ -32,10 +37,6 @@
         <button class="nav-item" type="button" data-view="map">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18"/><circle cx="8" cy="14" r="1.6"/><circle cx="13" cy="9" r="1.6"/><circle cx="17" cy="15" r="1.6"/></svg>
           <span>Embedding space</span>
-        </button>
-        <button class="nav-item" type="button" data-view="how">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M6 8.5V12a3 3 0 0 0 3 3h6.5"/></svg>
-          <span>How it works</span>
         </button>
 
         <p class="nav-label">Documents</p>
@@ -61,7 +62,7 @@
 
     <!-- ============================================================ workspace -->
     <main class="workspace">
-      <section class="view" id="view-knowledge" aria-labelledby="knowledge-title">
+      <section class="view" id="view-knowledge" aria-labelledby="knowledge-title" hidden>
         <h1 class="view-title" id="knowledge-title">Upload knowledge</h1>
 
         <label class="dropzone" id="dropzone">
@@ -126,44 +127,97 @@
         <p class="footnote">The 1024-dimensional embeddings are projected to two dimensions with PCA, so distances here are approximate; retrieval itself uses all 1024 dimensions.</p>
       </section>
 
-      <section class="view" id="view-how" aria-labelledby="how-title" hidden>
-        <h1 class="view-title" id="how-title">How it works</h1>
-        <p class="view-intro">Retrieval-Augmented Generation (Lewis et al., NeurIPS 2020): a retriever finds relevant passages, and a language model writes the answer from them.</p>
-        <ol class="steps">
-          <li class="card step">
-            <span class="step-n">1</span>
-            <h2>Chunking</h2>
-            <p>Documents are read page by page; repeated slide headers, page numbers and hyphenated line breaks are removed. The text is split into overlapping chunks of about <span data-bind="chunk_size">600</span> characters, cut at sentence boundaries.</p>
-          </li>
-          <li class="card step">
-            <span class="step-n">2</span>
-            <h2>Embedding</h2>
-            <p>Each chunk becomes a 1024-dimensional vector from the multilingual <code data-bind="embed_model">bge-m3</code> model. Texts with similar meaning get nearby vectors.</p>
-          </li>
-          <li class="card step">
-            <span class="step-n">3</span>
-            <h2>Retrieval</h2>
-            <p>The question is embedded the same way, and FAISS returns the <span data-bind="top_k">5</span> chunks with the highest cosine similarity.</p>
-          </li>
-          <li class="card step">
-            <span class="step-n">4</span>
-            <h2>Generation</h2>
-            <p>The retrieved chunks and the question go to <code data-bind="chat_model">the language model</code>, which answers from them and cites the chunks it used.</p>
-          </li>
-        </ol>
+      <section class="view view-wide" id="view-pipeline" aria-labelledby="pipeline-title">
+        <div id="pl-overview">
+        <header class="pl-hero">
+          <h1 class="pl-hero-title" id="pipeline-title">Build your RAG, one step at a time.</h1>
+          <details class="pl-how">
+            <summary>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z"/></svg>
+              How it works
+              <svg class="pl-how-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+            </summary>
+            <ol class="pl-how-steps">
+              <li><b>Prepare.</b> Your document is read, cleaned, cut into chunks and every chunk is turned into a vector. This happens once, when you upload it.</li>
+              <li><b>Test.</b> Ask a question in the chat. It is embedded, the closest chunks are found and reranked, and the best ones go into the prompt the model answers from.</li>
+              <li><b>Measure.</b> Test questions with a known answer location show how often retrieval finds the right chunk.</li>
+            </ol>
+            <p class="muted">Click any stage to see what it actually did with your document. Nothing is trained: change the documents and the next answer uses the new index.</p>
+          </details>
+        </header>
 
-        <div class="table-card">
+        <div class="notice" id="pl-notice" role="status" hidden></div>
+
+        <label class="dropzone pl-dropzone" id="pl-dropzone">
+          <input id="pl-file-input" type="file" accept=".pdf,.txt,.md" multiple hidden>
+          <span class="dropzone-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg>
+          </span>
+          <span class="dropzone-title"><strong>Upload a document to start</strong></span>
+          <span class="dropzone-hint">Click or drag and drop · PDF, TXT or MD, up to 30 MB · several files at once</span>
+          <span class="dropzone-busy"><span class="pl-spinner" aria-hidden="true"></span>Reading, chunking and embedding…</span>
+          <button type="button" class="link-button pl-sample" id="pl-sample-button">or try the sample notes</button>
+        </label>
+
+        <div class="pl-started" id="pl-started" hidden>
+          <div class="card pl-setup">
+            <div class="pl-setup-fields">
+              <label class="pl-field">
+                <span>Document</span>
+                <select id="pl-doc"></select>
+              </label>
+              <div class="pl-field">
+                <span>Pipeline</span>
+                <p class="pl-settings" id="pl-settings">–</p>
+              </div>
+              <button type="button" class="btn btn-ghost pl-add" id="pl-upload-more">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg>
+                Upload
+              </button>
+              <button type="button" class="btn btn-ghost pl-add" id="pl-paste-text">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+                Paste text
+              </button>
+            </div>
+            <div class="pl-setup-foot">
+              <div class="pl-progress">
+                <span class="muted">Stages complete</span>
+                <b id="pl-count">0 / 9</b>
+                <span class="pl-progress-bar" aria-hidden="true"><i id="pl-progress-fill"></i></span>
+              </div>
+              <button class="btn btn-primary" type="button" id="pl-continue">
+                <span id="pl-continue-label">Continue</span>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+              </button>
+            </div>
+          </div>
+
+        <div class="card pl-journey-card">
+          <h2 class="card-title">Pipeline journey</h2>
+          <div class="pl-journey-scroll">
+            <div class="pl-journey" id="pl-journey" role="list" aria-label="Pipeline stages"></div>
+          </div>
+        </div>
+
+        </div>
+
+        <details class="card pl-paper" id="pl-paper" hidden>
+          <summary>Compared with the paper (Lewis et al., NeurIPS 2020)</summary>
           <table class="compare">
             <thead><tr><th scope="col"></th><th scope="col">The paper (2020)</th><th scope="col">This demo</th></tr></thead>
             <tbody>
               <tr><th scope="row">Knowledge source</th><td>Wikipedia, 21 million passages</td><td>The documents you upload</td></tr>
-              <tr><th scope="row">Retriever</th><td>DPR, two BERT encoders</td><td>bge-m3 + FAISS</td></tr>
+              <tr><th scope="row">Retriever</th><td>DPR, two BERT encoders</td><td>bge-m3 + FAISS, then a cross-encoder reranker</td></tr>
               <tr><th scope="row">Generator</th><td>BART-large</td><td><span data-bind="chat_model">–</span></td></tr>
               <tr><th scope="row">Training</th><td>Retriever and generator trained jointly, end to end</td><td>None; pretrained models joined through the prompt</td></tr>
               <tr><th scope="row">Updating knowledge</th><td>Swap the index (Wikipedia 2016 → 2018)</td><td>Add or remove a document, live</td></tr>
             </tbody>
           </table>
+        </details>
         </div>
+
+        <!-- one stage at a time: opened from the journey, the stepper or "Continue" -->
+        <div class="sp" id="pl-page" hidden></div>
       </section>
     </main>
 
@@ -189,13 +243,22 @@
 
       <div class="chat-log" id="chat-log" aria-live="polite"></div>
 
+      <div class="composer-wrap">
+        <div class="composer-menu" id="composer-menu" role="menu" aria-label="Add to the knowledge base" hidden>
+          <button type="button" role="menuitem" data-add="file"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg><span><b>Upload a file</b><small>PDF, TXT or MD</small></span></button>
+          <button type="button" role="menuitem" data-add="text"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span><b>Paste text</b><small>An announcement, notes, an e-mail…</small></span></button>
+        </div>
       <form class="composer" id="ask-form" autocomplete="off">
+        <button class="composer-add" type="button" id="composer-add" aria-label="Add to the knowledge base" title="Add to the knowledge base" aria-haspopup="menu" aria-expanded="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
         <input id="question" type="text" maxlength="1000" placeholder="Upload documents to start asking…" aria-label="Question" disabled>
         <button class="send-button" type="submit" id="ask-button" aria-label="Send" disabled>
           <svg class="icon-send" viewBox="0 0 24 24"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4z"/></svg>
           <svg class="icon-stop" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>
         </button>
       </form>
+      </div>
       <p class="composer-note">Answers come only from your documents. Verify important information.</p>
     </aside>
   </div>
@@ -203,17 +266,15 @@
   <dialog class="dialog" id="text-dialog" aria-labelledby="text-dialog-title">
     <form method="dialog" class="dialog-body" id="text-form">
       <h2 id="text-dialog-title">Add text to the knowledge base</h2>
-      <p class="muted">Paste notes or an announcement. Adding a document while the demo runs is the paper's <em>index hot-swap</em>: the model is not retrained, only the index changes.</p>
-      <label class="field">
-        <span>Document name</span>
-        <input id="doc-name" type="text" value="announcement.txt" maxlength="120">
-      </label>
+      <p class="muted">For information you do not have as a file, such as an announcement or an e-mail. It is added like a document; the model is not retrained, only the index changes.</p>
       <label class="field">
         <span>Text</span>
         <textarea id="doc-text" rows="7">Generative AI - Final Exam Announcement
 
 The final exam will take place on Thursday, 14 January 2027, at 10:00 in room B-201. The exam lasts 90 minutes and is closed book. It covers all lectures of the course.</textarea>
       </label>
+      <p class="dialog-hint">Saved as <b id="text-name">–</b>, named after the first line. Have it as a file? <button type="button" class="link-button" id="text-to-file">Upload the file instead</button></p>
+      <p class="field-error" id="text-error" hidden></p>
       <div class="dialog-actions">
         <button class="btn btn-ghost" type="button" id="cancel-text">Cancel</button>
         <button class="btn btn-primary" type="submit" id="add-text-button">Add to knowledge base</button>
@@ -239,6 +300,7 @@ The final exam will take place on Thursday, 14 January 2027, at 10:00 in room B-
     </form>
   </dialog>
 
+  <script src="pipeline.js" defer></script>
   <script src="app.js" defer></script>
 </body>
 </html>
