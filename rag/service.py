@@ -228,8 +228,6 @@ class RagService:
         clean, report = clean_with_report(raw)
         chunks = self._chunk(clean)
         if not chunks:
-            if text.strip():
-                raise ValueError(f"The text is too short to index (at least {MIN_PAGE_CHARS} characters).")
             raise ValueError("There is no text to add.")
         self._replace(name, chunks, DocumentRecord(raw, clean, report, len(text.encode("utf-8")), time.time()))
         return self._library_changed([{"source": name, "chunks": len(chunks)}], [])

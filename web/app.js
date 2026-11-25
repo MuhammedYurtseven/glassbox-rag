@@ -9,7 +9,6 @@ const SAMPLE_QUESTIONS = [
 ];
 
 const NOT_FOUND_PHRASES = ["This is not covered in the course notes", "Bu bilgi ders notlarında yok"];
-const MIN_TEXT_CHARS = 30; // the server drops pages with less text (rag.documents.MIN_PAGE_CHARS)
 // Muted, colour-blind friendly document colours for the embedding map
 const PALETTE = ["#4f46e5", "#ea580c", "#0f766e", "#be185d", "#0284c7", "#65a30d", "#9333ea", "#a16207"];
 const MAP = { width: 640, height: 440, pad: 32 };
@@ -18,6 +17,9 @@ const ICONS = {
   file: '<svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>',
   trash: '<svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>',
   x: '<svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>',
+  fileAdded: '<svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M12 12v6M9 15h6"/></svg>',
+  fileRemoved: '<svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M9 15h6"/></svg>',
+  retry: '<svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 15.5-6.2L21 8"/><path d="M21 3v5h-5"/></svg>',
   bot: '<img src="logo.png" alt="">',
   user: '<svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>',
 };
@@ -31,9 +33,10 @@ const els = {
   statusDot: $("status-dot"),
   systemModel: $("system-model"),
   systemDetail: $("system-detail"),
-  dropzone: $("dropzone"),
+  knowledgeView: $("view-knowledge"),
+  kbTable: $("kb-table"),
+  kbUpload: $("kb-upload"),
   fileInput: $("file-input"),
-  sampleButton: $("sample-button"),
   openTextDialog: $("open-text-dialog"),
   notice: $("notice"),
   files: $("files"),
@@ -245,14 +248,22 @@ function addMessage(role, html) {
   return message;
 }
 
-function addSystemNote(html, action) {
+/** A change to the knowledge base, shown in the chat between messages: what changed, and a way to ask again. */
+function addSystemNote({ icon, title, detail, action }) {
   const note = document.createElement("div");
   note.className = "system-note";
-  note.innerHTML = `<span>${html}</span>`;
+  note.setAttribute("role", "status");
+  note.innerHTML = `
+    <span class="system-note-icon" aria-hidden="true">${ICONS[icon]}</span>
+    <span class="system-note-text"><b></b><small></small></span>`;
+  note.querySelector("b").textContent = title;
+  note.querySelector("small").textContent = detail;
   if (action) {
     const button = document.createElement("button");
     button.type = "button";
-    button.textContent = action.label;
+    button.className = "system-note-action";
+    button.innerHTML = `${ICONS.retry}<span></span>`;
+    button.querySelector("span").textContent = action.label;
     button.addEventListener("click", action.run);
     note.appendChild(button);
   }
@@ -617,13 +628,15 @@ async function refreshStatus(status) {
 /** A note in the chat after adding documents. Pasted notes are quoted, since they have no meaningful file name. */
 function announceAdded(names, notes = false) {
   if (!state.conversationStarted || !names.length) return;
-  const label = notes
-    ? `Your note <b>“${escapeHtml(names[0].replace(/\.txt$/i, ""))}”</b> was added`
-    : names.length === 1 ? `<b>${escapeHtml(names[0])}</b> was added` : `<b>${names.length} documents</b> were added`;
-  const action = state.lastQuestion
-    ? { label: "Ask again", run: () => ask(state.lastQuestion) }
-    : null;
-  addSystemNote(`${label} to the knowledge base. The model was not retrained.`, action);
+  const title = notes ? "Note added" : names.length === 1 ? "Document added" : `${names.length} documents added`;
+  const what = notes
+    ? `“${names[0].replace(/\.txt$/i, "")}”`
+    : names.length <= 2 ? names.join(", ") : `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`;
+  addSystemNote({ icon: "fileAdded", title, detail: `${what} · The model was not retrained.`, action: askAgainAction() });
+}
+
+function askAgainAction() {
+  return state.lastQuestion ? { label: "Ask again", run: () => ask(state.lastQuestion) } : null;
 }
 
 async function runLibraryAction(action) {
@@ -704,10 +717,8 @@ async function addText(event) {
   event.preventDefault();
   const text = els.docText.value.trim();
   const name = nameFromText(text);
-  if (text.length < MIN_TEXT_CHARS) {
-    els.textError.textContent = text
-      ? `The text is too short to index (at least ${MIN_TEXT_CHARS} characters).`
-      : "There is no text to add.";
+  if (!text) {
+    els.textError.textContent = "There is no text to add.";
     els.textError.hidden = false;
     return;
   }
@@ -717,15 +728,10 @@ async function addText(event) {
 
 async function loadSamples() {
   await runLibraryAction(async () => {
-    els.sampleButton.disabled = true;
-    try {
-      const result = await requestJson("/api/documents/sample", { method: "POST" });
-      result.added.forEach((a) => state.freshSources.add(a.source));
-      await refreshStatus(result.status);
-      showNotice(`${plural(result.added.length, "sample document")} indexed. Try a suggested question in the chat.`);
-    } finally {
-      els.sampleButton.disabled = false;
-    }
+    const result = await requestJson("/api/documents/sample", { method: "POST" });
+    result.added.forEach((a) => state.freshSources.add(a.source));
+    await refreshStatus(result.status);
+    showNotice(`${plural(result.added.length, "sample document")} indexed. Try a suggested question in the chat.`);
   });
 }
 
@@ -735,8 +741,12 @@ async function removeDocument(source) {
     await refreshStatus(result.status);
     showNotice(`${source} was removed from the knowledge base.`);
     if (state.conversationStarted) {
-      const action = state.lastQuestion ? { label: "Ask again", run: () => ask(state.lastQuestion) } : null;
-      addSystemNote(`<b>${escapeHtml(source)}</b> was removed from the knowledge base.`, action);
+      addSystemNote({
+        icon: "fileRemoved",
+        title: "Document removed",
+        detail: `${source} · The next answer no longer uses it.`,
+        action: askAgainAction(),
+      });
     }
   });
 }
@@ -916,7 +926,10 @@ function bindEvents() {
     renderGreeting();
   });
 
-  els.sampleButton.addEventListener("click", loadSamples);
+  for (const link of document.querySelectorAll("[data-view-link]")) {
+    link.addEventListener("click", () => showView(link.dataset.viewLink));
+  }
+  els.kbUpload.addEventListener("click", () => els.fileInput.click());
   els.clearButton.addEventListener("click", clearLibrary);
   els.openTextDialog.addEventListener("click", openTextDialog);
   els.docText.addEventListener("input", showTextName);
@@ -945,14 +958,17 @@ function bindEvents() {
   els.textForm.addEventListener("submit", addText);
 
   els.fileInput.addEventListener("change", () => addFiles(els.fileInput.files));
-  els.dropzone.addEventListener("dragover", (event) => {
+  // No separate drop box here: files dropped anywhere on the Knowledge base page are added
+  els.knowledgeView.addEventListener("dragover", (event) => {
     event.preventDefault();
-    els.dropzone.classList.add("is-over");
+    els.kbTable.classList.add("is-over");
   });
-  els.dropzone.addEventListener("dragleave", () => els.dropzone.classList.remove("is-over"));
-  els.dropzone.addEventListener("drop", (event) => {
+  els.knowledgeView.addEventListener("dragleave", (event) => {
+    if (!els.knowledgeView.contains(event.relatedTarget)) els.kbTable.classList.remove("is-over");
+  });
+  els.knowledgeView.addEventListener("drop", (event) => {
     event.preventDefault();
-    els.dropzone.classList.remove("is-over");
+    els.kbTable.classList.remove("is-over");
     addFiles(event.dataTransfer.files);
   });
 
@@ -964,8 +980,7 @@ function bindEvents() {
   els.accessDialog.addEventListener("cancel", (event) => event.preventDefault());
 
   // Keep "Added" times fresh ("Just now" → "3 min ago")
-  setInterval(() => { if (state.status) renderFiles(); }, 30_000);
-}
+  setInterval(() => { if (state.status) renderFiles(); }, 30_000);}
 
 async function start() {
   state.session = await requestJson("/api/session");

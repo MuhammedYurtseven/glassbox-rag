@@ -1149,6 +1149,9 @@ function rankCell(rank, k) {
 }
 
 function evaluationResults(report) {
+  if (!report.bm25 || !report.curve) {
+    return errorBox("These results come from an older server. Restart the server, reload the page and measure again.");
+  }
   const k = report.top_k;
   const reranking = Boolean(report.rerank_model);
   const methods = EVAL_METHODS.filter((m) => m.key !== "rerank" || reranking);

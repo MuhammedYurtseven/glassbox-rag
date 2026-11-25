@@ -1,5 +1,6 @@
 """HTTP API + static web UI for the RAG demo."""
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -31,6 +32,11 @@ from rag.service import RagService
 log = logging.getLogger("rag_demo")
 WEB_DIR = PROJECT_ROOT / "web"
 MAX_UPLOAD_BYTES = 30 * 1024 * 1024
+CODE_CHECK_SECONDS = 3.0
+RESTART_MESSAGE = (
+    "\n*** The Python code changed after the server started (an edit, git pull or git switch).\n"
+    "*** The server still runs the old code. Restart it: Ctrl+C, then start it again.\n"
+)
 
 
 def check_models(client, settings: Settings) -> None:
@@ -64,6 +70,25 @@ def load_reranker(model_id: str):
         return None
 
 
+def code_fingerprint() -> str:
+    """A hash of the Python code the server runs. Python loads it once, at start-up; if the files change
+    afterwards (an edit, git pull, git switch), the running server is older than the code on disk."""
+    digest = hashlib.sha256()
+    for path in sorted([PROJECT_ROOT / "server.py", *(PROJECT_ROOT / "rag").glob("*.py")]):
+        digest.update(path.name.encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+async def watch_code(started_with: str) -> None:
+    """Says once, in the server's terminal, when the code on disk no longer matches the code that runs."""
+    while True:
+        await asyncio.sleep(CODE_CHECK_SECONDS)
+        if code_fingerprint() != started_with:
+            print(RESTART_MESSAGE, flush=True)
+            return
+
+
 def warm_up(chat: OllamaChat) -> None:
     """Loads the chat model into GPU memory so the first question is not slow."""
     try:
@@ -94,12 +119,16 @@ async def lifespan(app: FastAPI):
     threading.Thread(target=warm_up, args=(chat,), daemon=True).start()
     app.state.service = service
     app.state.access_code = settings.access_code
+    watcher = asyncio.create_task(watch_code(code_fingerprint()))
 
     url = os.environ.get("RAG_OPEN_BROWSER")
     if url:
         threading.Timer(0.5, webbrowser.open, args=[url]).start()
     print(f"Ready: {url or 'http://127.0.0.1:' + os.environ.get('RAG_PORT', '8000')}")
-    yield
+    try:
+        yield
+    finally:
+        watcher.cancel()
 
 
 app = FastAPI(title="RAG demo", lifespan=lifespan)

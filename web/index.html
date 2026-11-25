@@ -45,7 +45,7 @@
         </ul>
 
         <p class="nav-label">Paper</p>
-        <a class="nav-item" href="https://arxiv.org/abs/2005.11401" target="_blank" rel="noopener">
+        <a class="nav-item" href="https://arxiv.org/pdf/2005.11401" target="_blank" rel="noopener" title="Open the paper (PDF, opens in a new tab)">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5z"/><path d="M4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5"/></svg>
           <span>Lewis et al., 2020</span>
         </a>
@@ -63,35 +63,32 @@
     <!-- ============================================================ workspace -->
     <main class="workspace">
       <section class="view" id="view-knowledge" aria-labelledby="knowledge-title" hidden>
-        <h1 class="view-title" id="knowledge-title">Upload knowledge</h1>
-
-        <label class="dropzone" id="dropzone">
-          <input id="file-input" type="file" accept=".pdf,.txt,.md" multiple hidden>
-          <span class="dropzone-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg>
-          </span>
-          <span class="dropzone-title"><strong>Click to upload</strong> or drag and drop</span>
-          <span class="dropzone-hint">PDF, TXT or MD (max. 30 MB) · several files at once</span>
-        </label>
-
-        <div class="toolbar">
-          <nav class="breadcrumb" aria-label="Breadcrumb">
-            <span id="crumb-course">Course</span>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
-            <strong>Knowledge base</strong>
-          </nav>
+        <input id="file-input" type="file" accept=".pdf,.txt,.md" multiple hidden>
+        <div class="toolbar kb-head">
+          <div>
+            <nav class="breadcrumb" aria-label="Breadcrumb">
+              <span id="crumb-course">Course</span>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+              <strong>Knowledge base</strong>
+            </nav>
+            <h1 class="view-title" id="knowledge-title">Knowledge base</h1>
+            <p class="view-intro">Every document the model can answer from. Remove one and the next answer no longer uses it; nothing is retrained.</p>
+          </div>
           <div class="toolbar-actions">
-            <button class="btn btn-ghost" type="button" id="sample-button">Use sample notes</button>
-            <button class="btn btn-primary" type="button" id="open-text-dialog">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-              Add text
+            <button class="btn btn-ghost" type="button" id="open-text-dialog">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+              Paste text
+            </button>
+            <button class="btn btn-primary" type="button" id="kb-upload">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/></svg>
+              Upload
             </button>
           </div>
         </div>
 
         <div class="notice" id="notice" role="status" hidden></div>
 
-        <div class="table-card">
+        <div class="table-card" id="kb-table">
           <table class="files">
             <thead>
               <tr>
@@ -105,7 +102,10 @@
             </thead>
             <tbody id="files"></tbody>
           </table>
-          <p class="table-empty" id="files-empty">No documents yet. Upload lecture slides or notes, or use the sample notes.</p>
+          <div class="table-empty" id="files-empty">
+            <p>No documents yet. Start on the Pipeline page: upload your notes and watch every stage run.</p>
+            <button class="btn btn-ghost" type="button" data-view-link="pipeline">Go to Pipeline</button>
+          </div>
         </div>
         <div class="table-foot">
           <span class="muted" id="library-meta"></span>

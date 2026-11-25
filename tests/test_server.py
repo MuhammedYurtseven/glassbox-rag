@@ -1,3 +1,4 @@
+import asyncio
 import json
 
 import pytest
@@ -81,3 +82,16 @@ def test_static_files_are_revalidated(client):
         response = client.get(path)
         assert response.status_code == 200
         assert response.headers["cache-control"] == "no-cache"
+
+
+def test_the_terminal_says_once_when_the_code_changed_after_start(monkeypatch, capsys):
+    monkeypatch.setattr(server, "CODE_CHECK_SECONDS", 0)
+    asyncio.run(asyncio.wait_for(server.watch_code("the code the server started with"), timeout=5))
+    assert capsys.readouterr().out.count("Restart it") == 1
+
+
+def test_the_terminal_stays_quiet_while_the_code_is_unchanged(monkeypatch, capsys):
+    monkeypatch.setattr(server, "CODE_CHECK_SECONDS", 0)
+    with pytest.raises(TimeoutError):
+        asyncio.run(asyncio.wait_for(server.watch_code(server.code_fingerprint()), timeout=0.2))
+    assert capsys.readouterr().out == ""
