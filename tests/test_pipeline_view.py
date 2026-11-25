@@ -178,7 +178,7 @@ def test_streaming_upload_reports_each_prepare_stage_in_order(service, tmp_path)
 
 def test_streaming_upload_of_an_empty_document_is_skipped(service, tmp_path):
     path = tmp_path / "empty.txt"
-    path.write_text("tiny", encoding="utf-8")
+    path.write_text("  \n\n  ", encoding="utf-8")
     events = list(service.add_file_streaming(path))
     assert [e.get("stage", e["type"]) for e in events] == ["document", "parsing", "done"]
     assert events[-1]["skipped"][0]["source"] == "empty.txt"

@@ -1,6 +1,7 @@
 import pytest
 
 from rag.config import Settings
+from rag.documents import Page, clean_with_report
 from rag.prompts import NOT_FOUND_TEXT, RAG_SYSTEM_PROMPT
 from rag.retrieval import Retriever
 from rag.service import RagService
@@ -94,9 +95,16 @@ def test_add_text_rejects_empty_text(service):
         service.add_text("empty.txt", "   ")
 
 
-def test_add_text_explains_when_text_is_too_short(service):
-    with pytest.raises(ValueError, match="too short"):
-        service.add_text("short.txt", "Exam on Monday.")
+def test_a_short_note_is_indexed(service):
+    """A typed fact can be short; only PDF pages need a minimum amount of text."""
+    assert service.add_text("short.txt", "Exam on Monday.")["added"][0]["chunks"] == 1
+    assert [c["text"] for c in service.document_chunks("short.txt")["chunks"]] == ["Exam on Monday."]
+
+
+def test_a_nearly_empty_pdf_page_is_still_dropped():
+    pages = [Page("slides.pdf", 1, "12"), Page("slides.pdf", 2, "Attention compares queries with keys and values.")]
+    kept, report = clean_with_report(pages)
+    assert [p.page for p in kept] == [2] and report.dropped_pages == [("slides.pdf", 1)]
 
 
 def test_map_points_cover_every_chunk_and_stay_oriented(service):

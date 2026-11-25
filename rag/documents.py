@@ -7,7 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-MIN_PAGE_CHARS = 30  # pages with less text (scanned / image-only slides) are dropped
+MIN_PAGE_CHARS = 30  # PDF pages with less text (scanned / image-only slides) are dropped
 
 
 HEADING_SIZE_RATIO = 1.12  # a PDF line this much larger than the body text is a heading
@@ -187,7 +187,7 @@ def clean_with_report(pages: list[Page], min_chars: int = MIN_PAGE_CHARS) -> tup
         clean_headings(replace(p, text=remove_lines(p.text, repeated.get(p.source, set()))), repeated.get(p.source, set()))
         for p in basic
     ]
-    kept = [p for p in cleaned if len(p.text) >= min_chars]
+    kept = [p for p in cleaned if not is_too_short(p, min_chars)]
 
     first_seen: dict[tuple[str, str], str] = {}
     page_counts: Counter[tuple[str, str]] = Counter()
@@ -202,9 +202,17 @@ def clean_with_report(pages: list[Page], min_chars: int = MIN_PAGE_CHARS) -> tup
                 page_counts[(page.source, key)] += 1
     report = CleaningReport(
         removed_lines=[RemovedLine(text, key, page_counts[(source, key)]) for (source, key), text in first_seen.items()],
-        dropped_pages=[(p.source, p.page) for p in cleaned if len(p.text) < min_chars],
+        dropped_pages=[(p.source, p.page) for p in cleaned if is_too_short(p, min_chars)],
     )
     return kept, report
+
+
+def is_too_short(page: Page, min_chars: int) -> bool:
+    """A PDF page with almost no text is an image-only or scanned slide. A short text or Markdown note
+    is what someone wrote on purpose ("Argentina won the 2022 World Cup."), so it only has to be non-empty."""
+    if page.source.lower().endswith(".pdf"):
+        return len(page.text) < min_chars
+    return not page.text.strip()
 
 
 def clean_headings(page: Page, removed_keys: set[str]) -> Page:
